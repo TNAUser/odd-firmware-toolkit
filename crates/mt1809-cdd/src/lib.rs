@@ -38,7 +38,6 @@ pub const PARTITION_HDR_OFF: usize = 0x007000;
 pub const MAIN_CDD_OFF: usize = 0x00702C;
 pub const MAIN_INDEX_OFF: usize = 0x00704C;
 pub const MAIN_HUFF_OFF: usize = 0x007F4C;
-pub const MAIN_DATA_START: usize = 0x008338;
 pub const MAIN_CHECKSUM_OFF: usize = 0x0CFFFA;
 pub const MAIN_REGION_END: usize = 0x0D0000;
 
@@ -115,8 +114,27 @@ impl IndexEntry {
     }
 }
 
+/// Reads the dynamic start offset of the Main compressed stream from Page 0's index entry.
+/// The static Huffman table occupies `MAIN_HUFF_OFF..main_data_start(fw)`.
+pub fn main_data_start(fw: &[u8]) -> Result<usize, String> {
+    if fw.len() < MAIN_INDEX_OFF + 8 {
+        return Err("Firmware image too small to contain Page 0 index entry".to_string());
+    }
+    let e0 = IndexEntry::from_bytes(&fw[MAIN_INDEX_OFF..MAIN_INDEX_OFF + 8]);
+    let start = e0.addr as usize;
+    if start < MAIN_HUFF_OFF + 256 || start >= MAIN_CHECKSUM_OFF || (start - MAIN_HUFF_OFF) % 2 != 0
+    {
+        return Err(format!(
+            "Invalid Page 0 Main data start address: 0x{start:06X}"
+        ));
+    }
+    Ok(start)
+}
+
 #[derive(Debug)]
 pub struct FirmwareInfo {
+    pub main_data_start: usize,
+    pub huff_table_entries: usize,
     pub main_end_hdr: u32,
     pub ws_end_hdr: u32,
     pub boot_main_sum: u16,
@@ -143,6 +161,7 @@ pub fn inspect_firmware(fw: &[u8]) -> Result<FirmwareInfo, String> {
         return Err("Missing CDD\\x09 magic at 0x0D0000".to_string());
     }
 
+    let data_start = main_data_start(fw)?;
     let main_end_hdr = u32::from_be_bytes(fw[PARTITION_HDR_OFF + 0x20..PARTITION_HDR_OFF + 0x24].try_into().unwrap());
     let ws_end_hdr = u32::from_be_bytes(fw[PARTITION_HDR_OFF + 0x24..PARTITION_HDR_OFF + 0x28].try_into().unwrap());
 
@@ -175,6 +194,8 @@ pub fn inspect_firmware(fw: &[u8]) -> Result<FirmwareInfo, String> {
     }
 
     Ok(FirmwareInfo {
+        main_data_start: data_start,
+        huff_table_entries: (data_start - MAIN_HUFF_OFF) / 2,
         main_end_hdr,
         ws_end_hdr,
         boot_main_sum: sum16_be(&fw[0..MAIN_REGION_END]),
@@ -198,7 +219,8 @@ pub fn decompress_firmware(fw: &[u8]) -> Result<Vec<u8>, String> {
         return Err("Missing CDD\\x09 magic at 0x00702C".to_string());
     }
 
-    let huff = HuffmanCodec::from_table_bytes(&fw[MAIN_HUFF_OFF..MAIN_DATA_START])?;
+    let data_start = main_data_start(fw)?;
+    let huff = HuffmanCodec::from_table_bytes(&fw[MAIN_HUFF_OFF..data_start])?;
 
     // Pass 1: decode first 48 KB (entries 0..12) to build the 32 KB preset dictionary Main[0x4000..0xC000]
     let mut first48 = Vec::with_capacity(PRESET_DICT_END_SUBBLOCK * SUBBLOCK_RAW_SIZE);
@@ -259,7 +281,8 @@ pub fn recompress_firmware(
         return Err("Template is not a valid MT1809 CDD\\x09 image".to_string());
     }
 
-    let huff = HuffmanCodec::from_table_bytes(&template_1mb[MAIN_HUFF_OFF..MAIN_DATA_START])?;
+    let data_start = main_data_start(template_1mb)?;
+    let huff = HuffmanCodec::from_table_bytes(&template_1mb[MAIN_HUFF_OFF..data_start])?;
 
     let orig_raw = if opts.keep_unchanged {
         Some(decompress_firmware(template_1mb)?)
@@ -296,7 +319,7 @@ pub fn recompress_firmware(
     let preset_dict = PresetDictIndex::new(preset_slice);
 
     let mut out = template_1mb.to_vec();
-    out[MAIN_DATA_START..MAIN_CHECKSUM_OFF].fill(0xFF);
+    out[data_start..MAIN_CHECKSUM_OFF].fill(0xFF);
     out[WS_DATA_START..WS_TAIL_OFF].fill(0xFF);
 
     let mut all_entries = Vec::with_capacity(TOTAL_ENTRIES);
@@ -321,7 +344,7 @@ pub fn recompress_firmware(
     };
 
     // 1. Compress Main region (entries 0..400 -> sub-blocks 0..1600)
-    let mut main_cursor = MAIN_DATA_START;
+    let mut main_cursor = data_start;
     for i in 0..MAIN_ENTRIES {
         let entry_addr = main_cursor as u32;
         let mut lens = [0u16; 4];

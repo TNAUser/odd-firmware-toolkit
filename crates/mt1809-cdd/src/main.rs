@@ -37,8 +37,17 @@ fn main() {
             let info = inspect_firmware(&fw).unwrap_or_else(|e| die(&e));
             println!("=== MT1809 CDD\\x09 Firmware Info: {} ===", args[2]);
             println!(
-                "  Main compressed : {:7} bytes (end=0x{:06X}, {} non-zero sub-blocks)",
-                info.main_compressed_bytes, info.main_end_hdr, info.main_non_zero_subblocks
+                "  Huffman table   : {} entries ({} bytes, 0x007F4C..0x{:06X})",
+                info.huff_table_entries,
+                info.huff_table_entries * 2,
+                info.main_data_start
+            );
+            println!(
+                "  Main compressed : {:7} bytes (start=0x{:06X}, end=0x{:06X}, {} non-zero sub-blocks)",
+                info.main_compressed_bytes,
+                info.main_data_start,
+                info.main_end_hdr,
+                info.main_non_zero_subblocks
             );
             println!(
                 "  WS   compressed : {:7} bytes (end=0x{:06X}, {} non-zero sub-blocks)",

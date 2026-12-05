@@ -1,6 +1,6 @@
 [package]
 name = "mt1809-cdd"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "MediaTek MT1809 CDD\\x09 hardware-compressed ODD firmware decompressor & recompressor"
