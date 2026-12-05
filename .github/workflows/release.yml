@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: mt1809-cdd-windows-x86_64
+            ext: .exe
+          - os: windows-latest
+            target: i686-pc-windows-msvc
+            asset: mt1809-cdd-windows-x86
+            ext: .exe
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+            asset: mt1809-cdd-windows-aarch64
+            ext: .exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            asset: mt1809-cdd-linux-x86_64-musl
+            ext: ""
+            apt: musl-tools
+          - os: ubuntu-latest
+            target: i686-unknown-linux-gnu
+            asset: mt1809-cdd-linux-x86
+            ext: ""
+            apt: gcc-i686-linux-gnu
+            linker_env: CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER
+            linker: i686-linux-gnu-gcc
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            asset: mt1809-cdd-linux-aarch64
+            ext: ""
+            apt: gcc-aarch64-linux-gnu
+            linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER
+            linker: aarch64-linux-gnu-gcc
+          - os: ubuntu-latest
+            target: armv7-unknown-linux-gnueabihf
+            asset: mt1809-cdd-linux-armv7
+            ext: ""
+            apt: gcc-arm-linux-gnueabihf
+            linker_env: CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER
+            linker: arm-linux-gnueabihf-gcc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: mt1809-cdd-macos-aarch64
+            ext: ""
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset: mt1809-cdd-macos-x86_64
+            ext: ""
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain & target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+
+      - name: Install Linux cross-linker
+        if: matrix.apt != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.apt }}
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.linker_env }}" ]; then
+            export "${{ matrix.linker_env }}=${{ matrix.linker }}"
+          fi
+          cargo build --release --target ${{ matrix.target }} -p mt1809-cdd
+
+      - name: Package artifact (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/mt1809-cdd${{ matrix.ext }}" "dist/mt1809-cdd${{ matrix.ext }}"
+          cp LICENSE README.md README.zh-CN.md dist/
+          tar -czf "${{ matrix.asset }}.tar.gz" -C dist .
+
+      - name: Package artifact (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\mt1809-cdd.exe" "dist\mt1809-cdd.exe"
+          Copy-Item LICENSE, README.md, README.zh-CN.md dist\
+          Compress-Archive -Path "dist\*" -DestinationPath "${{ matrix.asset }}.zip" -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}.tar.gz
+            ${{ matrix.asset }}.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" artifacts/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "${GITHUB_REF_NAME} - odd-firmware-toolkit (mt1809-cdd)" \
+            --generate-notes
