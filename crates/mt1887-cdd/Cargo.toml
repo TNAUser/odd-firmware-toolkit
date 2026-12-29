@@ -1,0 +1,9 @@
+[package]
+name = "mt1887-cdd"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Offline MediaTek MT1887 CDD firmware codec for ASUS A814"
+
+[dependencies]
+mt1809-cdd = { path = "../mt1809-cdd" }

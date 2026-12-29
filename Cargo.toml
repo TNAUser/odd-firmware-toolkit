@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/mt1809-cdd",
+    "crates/mt1887-cdd",
 ]
 
 [profile.release]

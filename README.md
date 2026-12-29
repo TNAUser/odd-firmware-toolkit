@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Open-source Rust toolkit for optical disc drive (ODD) firmware reverse engineering, decompression, verification, and bit-exact recompression.**
 
-> Currently includes **`mt1809-cdd`** (`crates/mt1809-cdd`) for **MediaTek `MT1809` (`CDD\x09`)** hardware-compressed firmware, structured as a Cargo workspace to easily accommodate additional ODD chipsets and tools in the future.
+> The workspace supports MT1809 and the ASUS A814 layout on MT1887.
 
 ---
 
@@ -13,6 +13,7 @@ English | [简体中文](README.zh-CN.md)
 | Crate | Target | Status |
 | :--- | :--- | :--- |
 | [`mt1809-cdd`](crates/mt1809-cdd) | MediaTek `MT1809` (`CDD\x09`) 1 MB Flash decompressor, recompressor & verifier | Verified bit-exact (SHA-256 identical) |
+| [`mt1887-cdd`](crates/mt1887-cdd) | ASUS SDRW-08D2S-U MT1887 A814, 1 MiB | Verified bit-exact on one stock dump. See the [A814 instructions](crates/mt1887-cdd/README.md) |
 
 ---
 
