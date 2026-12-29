@@ -29,3 +29,11 @@ occupied space. The bootloader and device data stay in the template.
 1 MiB image. A valid stream produced by another encoder can fail this exact
 comparison. No outer checksum repair, hardware installation or bootability
 check is provided for edited payloads.
+
+## Per-block compression
+
+The library function `recompress_with_policy(template, raw, |n| ...)` accepts
+a zero-based 1 KiB block index and expects a `BlockMode` choice of `A814`,
+`Compat` (greedy) or `Compact` (cost-aware). The CLI and `recompress_firmware`
+keep the stock A814 strategy. Custom policies may shift compressed offsets.
+Use `subblock_ranges` on both images to check any required layout constraints.

@@ -1,8 +1,35 @@
 use mt1809_cdd::{
     huffman::HuffmanCodec,
-    lz77::{decode_subblock, PresetDictIndex, SUBBLOCK_RAW_SIZE},
-    IndexEntry,
+    lz77::{decode_subblock, PresetDictIndex},
+    IndexEntry, Mode,
 };
+
+pub use mt1809_cdd::lz77::SUBBLOCK_RAW_SIZE;
+
+/// Compression strategy for one decoded 1 KiB sub-block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockMode {
+    /// Stock A814 lazy matching.
+    A814,
+    /// MT1809 greedy longest match.
+    Compat,
+    /// Huffman cost-aware lazy matching.
+    Compact,
+}
+
+/// Validated compressed byte ranges, in decoded sub-block order.
+pub fn subblock_ranges(image: &[u8]) -> Result<Vec<std::ops::Range<usize>>, String> {
+    let mut ranges = Vec::with_capacity(TOTAL_ENTRIES * 4);
+    for entry in read_entries(image)? {
+        let mut start = entry.addr as usize;
+        for len in entry.lens {
+            let end = start + usize::from(len);
+            ranges.push(start..end);
+            start = end;
+        }
+    }
+    Ok(ranges)
+}
 
 const ROM_SIZE: usize = 0x10_0000;
 const MAIN_INDEX: usize = 0xb04c;
@@ -117,6 +144,17 @@ pub fn decompress_firmware(image: &[u8]) -> Result<Vec<u8>, String> {
 /// Rebuild both CDD streams from plaintext. The template supplies the static
 /// codebook and bytes outside the streams. No compressed tokens are reused.
 pub fn recompress_firmware(template: &[u8], raw: &[u8]) -> Result<Vec<u8>, String> {
+    recompress_with_policy(template, raw, |_| BlockMode::A814)
+}
+
+/// Select an encoder for each zero-based sub-block across both partitions.
+/// The policy runs once per block in ascending order on success. A different
+/// mode can move subsequent blocks. Check layout constraints with subblock_ranges.
+pub fn recompress_with_policy(
+    template: &[u8],
+    raw: &[u8],
+    mut policy: impl FnMut(usize) -> BlockMode,
+) -> Result<Vec<u8>, String> {
     if raw.len() != RAW_SIZE {
         return Err(format!("expected {RAW_SIZE} decoded bytes"));
     }
@@ -146,11 +184,12 @@ pub fn recompress_firmware(template: &[u8], raw: &[u8]) -> Result<Vec<u8>, Strin
                 let n = page * 4 + j;
                 let offset = n * SUBBLOCK_RAW_SIZE;
                 let dict = if offset < DICT_SIZE { &empty } else { &preset };
-                let block = dict.encode_subblock_a814(
-                    &raw[offset..offset + SUBBLOCK_RAW_SIZE],
-                    n,
-                    &huffman,
-                )?;
+                let data = &raw[offset..offset + SUBBLOCK_RAW_SIZE];
+                let block = match policy(n) {
+                    BlockMode::A814 => dict.encode_subblock_a814(data, n, &huffman),
+                    BlockMode::Compat => dict.encode_subblock(data, n, &huffman, Mode::Compat),
+                    BlockMode::Compact => dict.encode_subblock(data, n, &huffman, Mode::Compact),
+                }?;
                 let end = cursor + block.len();
                 if end > limit || image[cursor..end].iter().any(|&b| b != 0xff) {
                     return Err(format!("no free space for sub-block {n}"));
@@ -239,6 +278,45 @@ mod tests {
         }
         assert!(recompress_firmware(&erased, &raw).unwrap() == image);
         assert!(decompress_firmware(&erased).is_err());
+    }
+
+    #[test]
+    fn policy_selects_encoder_across_partitions() {
+        let original = template();
+        let mut raw = vec![0; RAW_SIZE];
+        let first_ws = MAIN_ENTRIES * 4;
+        let sample = b"abcXbcdefYabcdef";
+        for n in [0, first_ws, first_ws + 1] {
+            let start = n * SUBBLOCK_RAW_SIZE;
+            raw[start..start + sample.len()].copy_from_slice(sample);
+        }
+        let mut calls = 0;
+        let image = recompress_with_policy(&original, &raw, |n| {
+            assert_eq!(n, calls);
+            calls += 1;
+            if n == 0 {
+                BlockMode::Compat
+            } else if n == first_ws {
+                BlockMode::Compact
+            } else {
+                BlockMode::A814
+            }
+        })
+        .unwrap();
+        let ranges = subblock_ranges(&image).unwrap();
+        assert_eq!(calls, TOTAL_ENTRIES * 4);
+        assert_eq!(ranges.len(), calls);
+        assert_eq!(ranges[first_ws].start, FIRST_WS_DATA);
+        let h = HuffmanCodec::from_table_bytes(&original[HUFFMAN..FIRST_DATA]).unwrap();
+        for (n, mode) in [(0, Mode::Compat), (first_ws, Mode::Compact)] {
+            let dict = PresetDictIndex::new(if n == 0 { &[] } else { &raw[..DICT_SIZE] });
+            let offset = n * SUBBLOCK_RAW_SIZE;
+            let expected = dict
+                .encode_subblock(&raw[offset..offset + SUBBLOCK_RAW_SIZE], n, &h, mode)
+                .unwrap();
+            assert_eq!(image[ranges[n].clone()], expected);
+        }
+        assert_eq!(decompress_firmware(&image).unwrap(), raw);
     }
 
     #[test]
