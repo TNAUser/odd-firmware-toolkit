@@ -258,17 +258,27 @@ impl PresetDictIndex {
         mode: CompressionMode,
     ) -> Result<Vec<u8>, String> {
         match mode {
-            CompressionMode::Compat => self.encode_subblock_compat(raw_page, sub_idx, huff),
+            CompressionMode::Compat => self.encode_greedy(raw_page, sub_idx, huff, false),
             CompressionMode::Compact => self.encode_subblock_compact(raw_page, sub_idx, huff),
         }
     }
 
-    /// Official-matching pure greedy longest-match (nearest distance on tie, full chain).
-    fn encode_subblock_compat(
+    /// MT1887 A814 uses a shorter history and one step of lazy matching.
+    pub fn encode_subblock_a814(
         &self,
         raw_page: &[u8],
         sub_idx: usize,
         huff: &HuffmanCodec,
+    ) -> Result<Vec<u8>, String> {
+        self.encode_greedy(raw_page, sub_idx, huff, true)
+    }
+
+    fn encode_greedy(
+        &self,
+        raw_page: &[u8],
+        sub_idx: usize,
+        huff: &HuffmanCodec,
+        a814: bool,
     ) -> Result<Vec<u8>, String> {
         if raw_page.len() != SUBBLOCK_RAW_SIZE {
             return Err(format!(
@@ -299,7 +309,8 @@ impl PresetDictIndex {
         let mut bw = BitWriter::new(SUBBLOCK_RAW_SIZE);
         let mut pos = dict_len;
 
-        while pos < end {
+        let max_distance = if a814 { 19 * 1024 } else { 65536 };
+        let longest = |pos: usize, head: &[i32], prev: &[i32]| {
             let mut best_len = 0usize;
             let mut best_dist = 0usize;
 
@@ -312,7 +323,7 @@ impl PresetDictIndex {
                 while cur >= 0 {
                     let mpos = cur as usize;
                     let dist = pos - mpos;
-                    if dist > 65536 {
+                    if dist > max_distance {
                         break;
                     }
                     if buf[mpos] == buf[pos]
@@ -335,6 +346,28 @@ impl PresetDictIndex {
                 }
             }
 
+            (best_len, best_dist)
+        };
+
+        let mut pending = None;
+        while pos < end {
+            let committed = pending.is_some();
+            let (mut best_len, best_dist) =
+                pending.take().unwrap_or_else(|| longest(pos, &head, &prev));
+            // Insert this position before lookahead so a run at distance one is visible.
+            if pos + MIN_MATCH_LEN <= end {
+                let h = hash3(buf[pos], buf[pos + 1], buf[pos + 2]);
+                prev[pos] = head[h];
+                head[h] = pos as i32;
+            }
+            if a814 && !committed && best_len >= MIN_MATCH_LEN {
+                let next = longest(pos + 1, &head, &prev);
+                if prefer_next_a814((best_len, best_dist), next) {
+                    pending = Some(next);
+                    best_len = 0;
+                }
+            }
+
             if best_len >= MIN_MATCH_LEN {
                 let (lsym, leb, lex) = encode_length(best_len);
                 let lc = huff.encode_sym(lsym);
@@ -345,7 +378,7 @@ impl PresetDictIndex {
                 bw.write_bits_msb(dc, 5);
                 bw.write_bits_msb(dex, deb);
 
-                for k in 0..best_len {
+                for k in 1..best_len {
                     let p = pos + k;
                     if p + 2 < end {
                         let h = hash3(buf[p], buf[p + 1], buf[p + 2]);
@@ -355,11 +388,6 @@ impl PresetDictIndex {
                 }
                 pos += best_len;
             } else {
-                if pos + 2 < end {
-                    let h = hash3(buf[pos], buf[pos + 1], buf[pos + 2]);
-                    prev[pos] = head[h];
-                    head[h] = pos as i32;
-                }
                 let c = huff.encode_sym(buf[pos] as usize);
                 bw.write_bits_msb(c.bits, c.len);
                 pos += 1;
@@ -542,4 +570,26 @@ impl PresetDictIndex {
         out.extend_from_slice(&stream);
         Ok(out)
     }
+}
+
+// Empirical thresholds from the stock A814 stream. A local match is cheaper
+// than one in the distant dictionary. After deferring, take the next match
+// unconditionally rather than looking ahead again.
+fn prefer_next_a814((len, dist): (usize, usize), (next_len, next_dist): (usize, usize)) -> bool {
+    let required_gain = match (dist > SUBBLOCK_RAW_SIZE, next_dist) {
+        (true, 1..=4) => 1,
+        (false, d) if d > SUBBLOCK_RAW_SIZE => 3,
+        _ => 2,
+    };
+    next_len >= len + required_gain
+}
+
+#[test]
+fn a814_lazy_match_thresholds() {
+    assert!(!prefer_next_a814((3, 10), (4, 10)));
+    assert!(prefer_next_a814((3, 10), (5, 10)));
+    assert!(!prefer_next_a814((3, 10), (5, 5000)));
+    assert!(prefer_next_a814((3, 10), (6, 5000)));
+    assert!(prefer_next_a814((3, 5000), (4, 4)));
+    assert!(!prefer_next_a814((3, 5000), (4, 5)));
 }
